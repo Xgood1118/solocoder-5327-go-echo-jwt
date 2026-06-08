@@ -36,6 +36,8 @@ func main() {
 
 	api := e.Group("/api")
 
+	api.POST("/login", Login)
+
 	auth := api.Group("/auth")
 	auth.POST("/login", Login)
 	auth.POST("/refresh", RefreshToken)
