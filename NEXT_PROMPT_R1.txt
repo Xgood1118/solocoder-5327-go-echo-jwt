@@ -1,0 +1,1 @@
+客户端调 POST /api/login 提交用户名密码——这是 PROMPT 里给的实际使用场景，但服务端实际注册的是 POST /api/auth/login，我直接 POST /api/login 返回 404 Not Found，根本走不到登录逻辑。看 main.go 把 login 放在 api.Group("/auth") 这个子分组下，应该是想做一个 auth 子模块，但 PROMPT 写的入口路径是 /api/login。客户端按文档来就调不通，登录这个最基本的功能得能按 PROMPT 写的路径走通才行。检查修复一下。

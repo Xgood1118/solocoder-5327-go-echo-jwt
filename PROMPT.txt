@@ -1,0 +1,82 @@
+用 Go + Echo 框架写一个 JWT 鉴权服务。
+
+核心功能：
+- 用户登录（用户名+密码，校验通过返回 access_token 和 refresh_token）
+- 访问受保护接口时校验 access_token
+- access_token 过期用 refresh_token 换新的
+- 登出（access_token 加入黑名单，到期前不能再次使用）
+
+JWT 细节：
+- 用 HMAC-SHA256 签名（密钥从环境变量读）
+- access_token 有效期 15 分钟
+- refresh_token 有效期 7 天
+- payload 包含：用户 ID、用户名、角色、签发时间、过期时间
+- token 解析失败（签名错误、过期、格式错误）返回 401 带具体原因
+
+角色权限（RBAC）：
+- 角色：admin、user、guest
+- 接口按角色限制（admin 全部，user 部分，guest 极少数）
+- 角色权限用装饰器/中间件表达
+
+多端登录：
+- 同一用户可以在多个设备登录（每个设备一个 token）
+- 踢人：管理员可以把某用户的其他设备登录踢下线（让那些 token 失效）
+- 设备列表：用户可以查看自己的登录设备列表，选择性登出某个设备
+
+token 吊销：
+- 黑名单用内存（sync.Map 或者 map+mutex）
+- 黑名单里的 token 即使未过期也拒绝
+- 黑名单定期清理过期项（避免无限增长）
+
+用户管理：
+- 用户名、密码（bcrypt 加密存储）、邮箱、角色、状态（启用/禁用）
+- 用户数据存内存 map（重启丢）
+- 提供 CRUD 接口（admin 权限）
+- 密码强度校验（最少 8 位、必须含字母和数字）
+
+审计日志：
+- 登录成功/失败
+- token 刷新
+- 登出
+- 踢人
+- 敏感操作（改密码、改角色）
+- 记录：用户、操作、时间、IP、结果
+
+端口和配置：
+- 端口通过环境变量 PORT（默认 8080）
+- JWT 密钥从环境变量 JWT_SECRET（必填，缺了启动失败）
+- 启动时打印警告：JWT 密钥是默认值的话提醒生产环境必须改
+
+至少 3 个文件：main.go（启动）、handler.go（路由处理）、auth.go（JWT 逻辑）。依赖：echo、golang-jwt、bcrypt 库。
+
+实际使用里会有这些细节：密码错误 5 次锁定账号 15 分钟（用内存计数+时间戳）；同一账号并发登录要正确处理（不能因为 token 冲突让两个设备都登不上）；refresh_token 一次有效（用了就失效不能重复用）；token 在过期前 5 分钟自动续期（不需要客户端主动调刷新接口）。
+
+实际生产中会遇到这些场景：密码 bcrypt cost 12（默认）。登录失败日志（IP、时间、用户名、原因）。token 签名算法固定（不通过 header 改 alg）。refresh token 一次有效（用了就失效）。token 吊销列表定期清理过期项。踢人通知（被踢的用户下次请求时收到提示）。登录设备指纹（IP+UA hash）。审计日志异步写。健康检查 /health。
+
+补段使用场景：用户用这个 JWT 鉴权服务做 API 网关。客户端调 POST /api/login 提交用户名密码，服务端校验后返回 access_token（15 分钟）和 refresh_token（7 天）。客户端带 access_token 调 GET /api/user/profile，服务端校验 token 解析出用户信息。
+
+业务规则：access_token 过期用 refresh_token 换新的。token 吊销黑名单（即使未过期也能失效）。多端登录：同一用户多设备登录互不干扰。踢人：管理员可以让某用户其他设备下线（让那些 token 进黑名单）。设备列表：用户查看自己的登录设备（IP+UA 标识）。
+
+RBAC 角色：admin/user/guest。admin 全部接口，user 部分接口，guest 极少数。角色权限中间件检查。
+
+存储：用户数据存内存（map）。密码 bcrypt 加密。审计日志（登录成功/失败/token 刷新/踢人/敏感操作）。密码错误 5 次锁定账号 15 分钟。refresh_token 一次有效（用了就失效不能重复用）。
+
+JWT 验证用 golang-jwt/jwt v5，access token 有效期 15 分钟，refresh token 有效期 7 天。access token 过期但 refresh token 有效时，客户端调 /api/auth/refresh 拿新 access token。refresh token 只能使用一次（旋转 token 防止重放）。
+
+签名算法：HS256（共享密钥）或者 RS256（非对称，公钥私钥分离）。Token 存哪里：access token 内存里（前端 JS 变量），refresh token HttpOnly + Secure + SameSite=Strict cookie。CSRF 防护：状态变更接口要双 token 验证（access token + csrf token），csrf token 从 cookie 之外的 header 取。
+
+权限分级：admin / user / guest 三级，路由分组（/api/admin/* 需要 admin，/api/user/* 需要 user）。权限校验失败返回 403 错误体给具体原因。
+
+权限模型用 RBAC：用户 - 角色 - 权限三层。refresh token 存 Redis 黑名单：用户登出时把当前 refresh token 加黑名单（剩余有效期内拒绝使用）。Token 签发时记录 device_id，陌生设备登录需要二次验证。
+
+Refresh token rotation 防止重放。登出时把 token 加入黑名单（Redis 存剩余有效期）。Token 撤销：管理员可以强制让某个用户的 token 失效（把用户的 token_version 字段 +1 写到 Redis 校验）。
+
+实际工作流里还会有这些场景。用户账号本身有"待激活"、"正常"、"已锁定"、"已禁用"、"已注销"五个状态；待激活状态是用户注册后还没通过邮件验证的中间态（验证邮件 7 天有效，过期自动转"已注销"），正常状态是日常使用状态，已锁定是密码错误 5 次或者安全告警后的临时锁定（15 分钟后自动解锁或者管理员手动解锁），已禁用是管理员主动封禁的状态（需要管理员手动恢复），已注销是用户主动销户或者长期未登录被清理的状态（已注销账号的 email 和 username 进入保留池，30 天内不能再注册）。账号状态变化要触发审计日志和事件通知（如果是锁定要邮件通知用户"账号被锁定原因和解锁方式"）。
+
+权限和角色：super_admin 角色（系统级，唯一）能创建/禁用 tenant、能跨 tenant 操作、能改全局配置；tenant_admin 角色能管理自己 tenant 的所有用户和角色、能配置 tenant 级策略（比如密码强度、登录失败锁定次数、token 有效期）；team_lead 角色能管理自己团队成员（添加/移除/改角色）但不能改 tenant 配置；普通 user 角色只能看自己的资料和设备列表；auditor 角色（合规审计用）能看全量审计日志和登录历史但不能改任何东西；service_account 角色（机器账号）不能登录不能用密码只能走 API key。RBAC 权限模型：用户 → 角色 → 权限三层，一个用户可有多个角色（多角色合并权限）；权限粒度到接口级别（"GET /api/users" 是一种权限）。
+
+时间逻辑：每个用户有 lastLoginAt、lastPasswordChangeAt、passwordExpiresAt、mfaExpiresAt；密码超过 90 天未改强制要求下次登录修改；MFA 二次验证会话有效期 24 小时，过期后敏感操作需要重新 MFA。多端登录：用户在 A 设备登录时 B 设备的 token 不受影响；同一设备重复登录新 token 颁发后老 token 加入黑名单。refresh_token rotation：每次 refresh 都发新 refresh_token 并把旧的加黑名单；黑名单按 token jti 索引，清理任务每天跑一次。每月 1 号 0 点生成"上月安全报告"。
+
+数据一致性：删除用户时该用户的 token 全部失效（加黑名单），用户的角色绑定解除，用户的审计日志匿名化（保留行为记录但去掉用户标识）；用户改密码时所有未过期的 access_token 立即失效（用 token_version 字段 +1 触发），refresh_token 也全部失效并要求重新登录。删除角色时如果有用户绑定该角色，把这些用户解绑并通知 tenant_admin。跨 tenant 移动用户：源 tenant 撤销该用户所有 token，目标 tenant 创建新账号并绑定原用户标识。导入/导出用户清单：导入时如果 email 已存在弹"覆盖/跳过/创建副本"对话框；不允许跨 tenant 导入用户。
+
+并发和重连：用户在 A 设备改密码后 B 设备正在操作，B 设备下次请求时 access_token 因为 token_version 不匹配被拒，提示"账号安全状态变更，请重新登录"并跳转登录页。多设备同时登录同一账号，A 设备 logout 不影响 B 设备（只清理 A 设备的 token）；A 设备"退出所有设备"才清空所有 token。同一用户多端并发 refresh_token：A 端先用 refresh 换新 token，B 端再用同一个 refresh 换 token 时发现 refresh 已经在黑名单（被 A 用过），B 端收到 401 invalid_refresh_token 并要求重新登录。CSRF 防护：双 token 验证下 access_token 放 Authorization 头、csrf_token 放 X-CSRF-Token 头，服务端比对两个 token 的 user_id 必须一致。

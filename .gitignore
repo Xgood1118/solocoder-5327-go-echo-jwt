@@ -1,0 +1,5 @@
+/dist/
+*.exe
+vendor/
+.env
+jwt-auth.exe
